@@ -1,0 +1,11 @@
+services:
+  - type: worker
+    name: blue-flame-wolf-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: SUPPORT_USERNAME
+        value: "@Princesaagent"
