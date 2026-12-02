@@ -102,14 +102,37 @@ def catalog_text():
         lines.extend([f'{p["emoji"]} <b>{p["title"]}</b> — {p["price"]} ₽', f'   {p["description"]}'])
     lines.extend([
         "", "Выберите товар ниже. Оплата — Telegram Stars ⭐",
-        "После оплаты бот поможет пригласить получателя.",
-        "Настоящий Telegram Gift отправляется после проверки доступности подарка и баланса Stars бота.",
+        "После оплаты бот попросит @username получателя.",
+        "Настоящий Telegram Gift отправляется отдельно после проверки доступности подарка и баланса Stars бота.",
     ])
     return "\n".join(lines)
 
 
 async def show_catalog(message):
     await message.reply_text(catalog_text(), parse_mode="HTML", reply_markup=catalog_keyboard())
+
+
+async def notify_admin(context: ContextTypes.DEFAULT_TYPE, order_id: int):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    if not row or row["status"] != "awaiting_transfer" or not row["recipient_id"]:
+        return
+    product = PRODUCTS[row["product_id"]]
+    text = (
+        f"👑 <b>ЗАКАЗ ГОТОВ К ОТПРАВКЕ #{row['id']}</b>\n\n"
+        f'🎁 Товар магазина: <b>{html.escape(product["title"])}</b>\n'
+        f'💳 Оплата покупателя: <b>{row["amount"]} ⭐</b>\n'
+        f'👤 Покупатель: {html.escape(row["buyer_name"] or "не указано")}\n'
+        f'🆔 ID покупателя: <code>{row["buyer_id"]}</code>\n'
+        f'🎯 Получатель: <b>{html.escape(row["recipient"] or "не указан")}</b>\n'
+        f'🆔 ID получателя: <code>{row["recipient_id"]}</code>\n'
+        f'💌 Комментарий: {html.escape(row["comment"] or "нет")}\n'
+        f'📌 Статус: {row["status"]}\n\n'
+        "Оба шага выполнены: получатель подтвердил аккаунт, комментарий добавлен или пропущен.\n"
+        "Проверь доступные подарки и баланс: /gifts и /balance.\n"
+        f'Для отправки: <code>/sendgift {row["id"]} ID_ПОДАРКА</code>'
+    )
+    await context.bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -128,28 +151,33 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     current_user = update.effective_user
                     expected = (row["recipient"] or "").lstrip("@").casefold()
                     actual = (current_user.username or "").casefold()
-                    if row["recipient_id"] == current_user.id:
-                        await update.effective_message.reply_text("🎁 Ты уже подтверждён как получатель этого заказа. 💙")
-                        return
-                    if row["buyer_id"] == current_user.id or not expected or not actual or actual != expected:
+                    if not expected or not actual or actual != expected:
                         await update.effective_message.reply_text(
                             f"Эта ссылка предназначена для аккаунта @{expected}. "
                             "Открой её из нужного Telegram-аккаунта."
                         )
                         return
                     if row["recipient_id"] is not None:
-                        await update.effective_message.reply_text("Для этого заказа получатель уже подтверждён.")
+                        if row["recipient_id"] == current_user.id:
+                            await update.effective_message.reply_text("🎁 Ты уже подтверждён как получатель этого заказа. 💙")
+                        else:
+                            await update.effective_message.reply_text("Для этого заказа получатель уже подтверждён.")
                         return
                     cur = conn.execute(
-                        "UPDATE orders SET recipient_id=? WHERE id=? AND claim_token=? AND recipient_id IS NULL",
+                        """UPDATE orders
+                        SET recipient_id=?,
+                            status=CASE WHEN comment IS NOT NULL THEN 'awaiting_transfer' ELSE 'awaiting_comment' END
+                        WHERE id=? AND claim_token=? AND recipient_id IS NULL""",
                         (current_user.id, order_id, token),
                     )
+                    updated = conn.execute("SELECT status FROM orders WHERE id=?", (order_id,)).fetchone()
                     if cur.rowcount == 1:
                         await update.effective_message.reply_text(
                             f"🎁 Получатель подтверждён для заказа #{order_id}!\n"
-                            "Продавец сможет отправить тебе подарок после проверки заказа. 💙"
+                            "Продавец получит уведомление, когда будут выполнены остальные шаги заказа. 💙"
                         )
-                        await notify_admin(context, order_id)
+                        if updated and updated["status"] == "awaiting_transfer":
+                            await notify_admin(context, order_id)
                         return
         await update.effective_message.reply_text("Ссылка получателя недействительна или заказ уже закрыт.")
         return
@@ -172,7 +200,9 @@ async def terms_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "📜 УСЛОВИЯ ПОКУПКИ\n\n"
         "• Оплата принимается в Telegram Stars.\n"
-        "• Для отправки настоящего подарка получатель должен открыть специальную ссылку от бота.\n"
+        "• После оплаты покупатель вводит @username получателя (можно свой).\n"
+        "• Получатель должен открыть специальную ссылку от бота именно из аккаунта с указанным @username.\n"
+        "• Продавец получает уведомление только после подтверждения получателя и завершения шага с комментарием.\n"
         "• Доступность подарков и баланс Stars проверяются перед отправкой.\n"
         "• Названия и изображения товаров магазина — авторский каталог; фактический Telegram Gift выбирается из доступного списка Telegram."
     )
@@ -300,55 +330,6 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await support_command(update, context)
         return
 
-    if q.data.startswith("recipient:"):
-        parts = q.data.split(":")
-        if len(parts) != 3 or not parts[2].isdigit():
-            await q.message.reply_text("Не удалось определить заказ. Открой /catalog.")
-            return
-        choice, order_id = parts[1], int(parts[2])
-        with db() as conn:
-            row = conn.execute(
-                "SELECT * FROM orders WHERE id=? AND buyer_id=? AND status='awaiting_username'",
-                (order_id, q.from_user.id),
-            ).fetchone()
-            if not row:
-                await q.message.reply_text("Этот заказ уже обработан или не найден.")
-                return
-
-            if choice == "self":
-                username = ("@" + q.from_user.username) if q.from_user.username else "Себе"
-                cur = conn.execute(
-                    """UPDATE orders SET recipient=?, recipient_id=?, claim_token=NULL, status='awaiting_comment'
-                    WHERE id=? AND buyer_id=? AND status='awaiting_username'""",
-                    (username, q.from_user.id, order_id, q.from_user.id),
-                )
-                if cur.rowcount != 1:
-                    await q.message.reply_text("Не удалось обновить заказ. Напиши в поддержку.")
-                    return
-                context.user_data["order_step"] = "comment"
-                context.user_data["order_id"] = order_id
-                await q.message.reply_text(
-                    "🎁 Получатель — ты сам(а)! Теперь напиши короткий комментарий к подарку "
-                    "или нажми «Пропустить».",
-                    reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton("Пропустить", callback_data=f"comment_skip:{order_id}")
-                    ]]),
-                )
-                return
-
-            if choice == "other":
-                context.user_data["order_step"] = "username"
-                context.user_data["order_id"] = order_id
-                await q.message.reply_text(
-                    "💝 Введи @username получателя (например, @username).\n"
-                    "После этого отправь ему ссылку. Он должен открыть её именно из аккаунта "
-                    "с этим @username и нажать Start.\nОтменить ввод: /cancel"
-                )
-                return
-
-        await q.message.reply_text("Неизвестный вариант получателя.")
-        return
-
     if q.data.startswith("comment_skip:"):
         order_id = int(q.data.split(":", 1)[1])
         with db() as conn:
@@ -356,14 +337,24 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "SELECT * FROM orders WHERE id=? AND buyer_id=?",
                 (order_id, q.from_user.id),
             ).fetchone()
-            if not row or row["status"] != "awaiting_comment":
+            if not row or row["status"] not in ("awaiting_comment", "awaiting_recipient"):
                 await q.message.reply_text("Этот заказ уже обработан или не найден.")
                 return
-            conn.execute("UPDATE orders SET comment='', status='awaiting_transfer' WHERE id=?", (order_id,))
+            conn.execute(
+                """UPDATE orders
+                SET comment='',
+                    status=CASE WHEN recipient_id IS NOT NULL THEN 'awaiting_transfer' ELSE 'awaiting_recipient' END
+                WHERE id=?""",
+                (order_id,),
+            )
+            updated = conn.execute("SELECT status FROM orders WHERE id=?", (order_id,)).fetchone()
         context.user_data.pop("order_step", None)
         context.user_data.pop("order_id", None)
-        await q.message.reply_text("Спасибо! Данные заказа приняты. Продавец получил уведомление. 💙")
-        await notify_admin(context, order_id)
+        if updated and updated["status"] == "awaiting_transfer":
+            await q.message.reply_text("Спасибо! Получатель подтверждён, заказ готов. Продавец получил уведомление. 💙")
+            await notify_admin(context, order_id)
+        else:
+            await q.message.reply_text("Комментарий пропущен. Осталось дождаться подтверждения получателя по ссылке. 💙")
         return
 
     if not q.data.startswith("item:"):
@@ -441,15 +432,15 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await msg.reply_text("Этот платёж уже зарегистрирован. Если нужна помощь, напишите в поддержку.")
             return
 
-        context.user_data["order_step"] = "recipient_choice"
+        context.user_data["order_step"] = "username"
         context.user_data["order_id"] = row["id"]
         await msg.reply_text(
             "✨ Спасибо за покупку! Оплата прошла успешно.\n\n"
-            "Кому отправить настоящий Telegram Gift?",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🎁 Себе", callback_data=f"recipient:self:{row['id']}")],
-                [InlineKeyboardButton("💝 Другому человеку", callback_data=f"recipient:other:{row['id']}")],
-            ]),
+            "🎁 Введите @username получателя.\n"
+            "Если подарок предназначен вам, укажите свой собственный @username.\n\n"
+            "Затем бот создаст персональную ссылку. Её нужно открыть из Telegram-аккаунта "
+            "с указанным @username и нажать Start.\n"
+            "Отменить ввод: /cancel"
         )
     except Exception:
         log.exception("Payment processing failed")
@@ -502,39 +493,26 @@ async def collect_order_details(update: Update, context: ContextTypes.DEFAULT_TY
             return
         with db() as conn:
             cur = conn.execute(
-                "UPDATE orders SET comment=?, status='awaiting_transfer' WHERE id=? AND buyer_id=? AND status='awaiting_comment'",
+                """UPDATE orders
+                SET comment=?,
+                    status=CASE WHEN recipient_id IS NOT NULL THEN 'awaiting_transfer' ELSE 'awaiting_recipient' END
+                WHERE id=? AND buyer_id=? AND status IN ('awaiting_comment', 'awaiting_recipient')""",
                 (value, order_id, update.effective_user.id),
             )
+            updated = conn.execute("SELECT status FROM orders WHERE id=?", (order_id,)).fetchone()
         context.user_data.pop("order_step", None)
         context.user_data.pop("order_id", None)
-        if cur.rowcount == 1:
+        if cur.rowcount == 1 and updated and updated["status"] == "awaiting_transfer":
             await update.effective_message.reply_text(
-                "✨ Спасибо! Заказ принят. Когда получатель подтвердит аккаунт, продавец сможет отправить настоящий Telegram Gift. 💙"
+                "✨ Спасибо! Получатель подтвердил аккаунт, заказ готов. Продавец получил уведомление. 💙"
             )
             await notify_admin(context, order_id)
-
-
-async def notify_admin(context: ContextTypes.DEFAULT_TYPE, order_id: int):
-    with db() as conn:
-        row = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
-    if not row:
-        return
-    product = PRODUCTS[row["product_id"]]
-    recipient_state = "подтвердил через ссылку" if row["recipient_id"] else "ещё не подтвердил ссылку"
-    text = (
-        f"👑 <b>НОВЫЙ ОПЛАЧЕННЫЙ ЗАКАЗ #{row['id']}</b>\n\n"
-        f'🎁 Товар магазина: <b>{html.escape(product["title"])}</b>\n'
-        f'💳 Оплата покупателя: <b>{row["amount"]} ⭐</b>\n'
-        f'👤 Покупатель: {html.escape(row["buyer_name"] or "не указано")}\n'
-        f'🆔 ID покупателя: <code>{row["buyer_id"]}</code>\n'
-        f'🎯 Получатель: <b>{html.escape(row["recipient"] or "не указан")}</b>\n'
-        f'🔐 Получатель: {recipient_state}\n'
-        f'💌 Комментарий: {html.escape(row["comment"] or "нет")}\n'
-        f'📌 Статус: {row["status"]}\n\n'
-        "Команды продавца: /balance — баланс Stars, /gifts — доступные подарки.\n"
-        f'После подтверждения получателя отправь: <code>/sendgift {row["id"]} ID_ПОДАРКА</code>'
-    )
-    await context.bot.send_message(chat_id=ADMIN_ID, text=text, parse_mode="HTML")
+        elif cur.rowcount == 1:
+            await update.effective_message.reply_text(
+                "✨ Комментарий сохранён. Осталось дождаться, пока получатель подтвердит аккаунт по ссылке. 💙"
+            )
+        else:
+            await update.effective_message.reply_text("Не удалось обновить заказ. Напишите в поддержку.")
 
 
 async def post_init(application: Application):
