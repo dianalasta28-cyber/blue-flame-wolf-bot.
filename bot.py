@@ -22,19 +22,22 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "payments.sqlite3"
 USERNAME_RE = re.compile(r"^@?[A-Za-z0-9_]{5,32}$")
 
+# Цены в Telegram Stars. Скидка 30% применена к 11 позициям.
+# ROYAL PANDA за 15 Stars отображается в каталоге, но оплата отключена,
+# пока не настроена безопасная передача NFT из Getgems.
 PRODUCTS = {
-    "royal_princess": {"title": "ROYAL PRINCESS", "description": "Королевский подарок", "price": 1500, "emoji": "👑"},
-    "royal_bouquet": {"title": "ROYAL BOUQUET", "description": "Королевский букет", "price": 1990, "emoji": "💐"},
-    "royal_crystal": {"title": "ROYAL CRYSTAL", "description": "Кристалл Blue Flame", "price": 1790, "emoji": "💎"},
-    "telegram_royal_heart": {"title": "TELEGRAM ROYAL HEART — BLUE FLAME", "description": "Сердце с логотипом Telegram", "price": 990, "emoji": "✈️"},
-    "royal_heart": {"title": "ROYAL HEART — BLUE FLAME", "description": "Алмазное королевское сердце", "price": 1690, "emoji": "💙"},
-    "royal_panda": {"title": "ROYAL PANDA", "description": "Панда в короне", "price": 1590, "emoji": "🐼"},
-    "royal_princess_001": {"title": "ROYAL PRINCESS #001 — BLUE FLAME WOLF", "description": "Королевский образ Blue Flame Wolf", "price": 1690, "emoji": "👸"},
-    "royal_teddy_001": {"title": "ROYAL TEDDY #001 — BLUE FLAME KING", "description": "Королевский мишка", "price": 1690, "emoji": "🧸"},
-    "royal_roses_001": {"title": "ROYAL ROSES #001 — BLUE FLAME", "description": "Букет синих роз", "price": 1990, "emoji": "🌹"},
-    "royal_cat_001": {"title": "ROYAL CAT #001", "description": "Королевская кошка", "price": 1890, "emoji": "🐱"},
-    "royal_wolf_002": {"title": "ROYAL WOLF #002 — BLUE FLAME PRINCE", "description": "Blue Flame Prince", "price": 1100, "emoji": "🐺"},
-    "royal_wolf_001": {"title": "ROYAL WOLF #001", "description": "Blue Flame Wolf", "price": 1790, "emoji": "🐺"},
+    "royal_princess": {"title": "ROYAL PRINCESS", "description": "Королевский подарок", "price": 1050, "emoji": "👑"},
+    "royal_bouquet": {"title": "ROYAL BOUQUET", "description": "Королевский букет", "price": 1390, "emoji": "💐"},
+    "royal_crystal": {"title": "ROYAL CRYSTAL", "description": "Кристалл Blue Flame", "price": 1250, "emoji": "💎"},
+    "telegram_royal_heart": {"title": "TELEGRAM ROYAL HEART — BLUE FLAME", "description": "Сердце с логотипом Telegram", "price": 690, "emoji": "✈️"},
+    "royal_heart": {"title": "ROYAL HEART — BLUE FLAME", "description": "Алмазное королевское сердце", "price": 1180, "emoji": "💙"},
+    "royal_panda": {"title": "ROYAL PANDA — BLUE FLAME", "description": "Эксклюзив из коллекции ROYAL · Token ID 6 · Rare · 15 Stars", "price": 15, "emoji": "🐼", "enabled": False},
+    "royal_princess_001": {"title": "ROYAL PRINCESS #001 — BLUE FLAME WOLF", "description": "Королевский образ Blue Flame Wolf", "price": 1180, "emoji": "👸"},
+    "royal_teddy_001": {"title": "ROYAL TEDDY #001 — BLUE FLAME KING", "description": "Королевский мишка", "price": 1180, "emoji": "🧸"},
+    "royal_roses_001": {"title": "ROYAL ROSES #001 — BLUE FLAME", "description": "Букет синих роз", "price": 1390, "emoji": "🌹"},
+    "royal_cat_001": {"title": "ROYAL CAT #001", "description": "Королевская кошка", "price": 1320, "emoji": "🐱"},
+    "royal_wolf_002": {"title": "ROYAL WOLF #002 — BLUE FLAME PRINCE", "description": "Blue Flame Prince", "price": 770, "emoji": "🐺"},
+    "royal_wolf_001": {"title": "ROYAL WOLF #001", "description": "Blue Flame Wolf", "price": 1250, "emoji": "🐺"},
 }
 
 logging.basicConfig(
@@ -85,10 +88,18 @@ def init_db():
 
 
 def catalog_keyboard():
-    rows = [[InlineKeyboardButton(
-        f'{p["emoji"]} {p["title"]} — {p["price"]} ₽',
-        callback_data=f"item:{pid}",
-    )] for pid, p in PRODUCTS.items()]
+    rows = []
+    for pid, product in PRODUCTS.items():
+        if product.get("enabled", True):
+            callback = f"item:{pid}"
+            suffix = ""
+        else:
+            callback = f"panda_info"
+            suffix = " · NFT"
+        rows.append([InlineKeyboardButton(
+            f'{product["emoji"]} {product["title"]} — {product["price"]} ⭐{suffix}',
+            callback_data=callback,
+        )])
     rows += [
         [InlineKeyboardButton("📜 Условия покупки", callback_data="terms")],
         [InlineKeyboardButton("👑 Поддержка", callback_data="support")],
@@ -97,13 +108,22 @@ def catalog_keyboard():
 
 
 def catalog_text():
-    lines = ["👑 <b>BLUE FLAME WOLF × ROYAL</b>", "🔥 <b>NFT И ЦИФРОВЫЕ ПОДАРКИ</b>", ""]
-    for p in PRODUCTS.values():
-        lines.extend([f'{p["emoji"]} <b>{p["title"]}</b> — {p["price"]} ₽', f'   {p["description"]}'])
+    lines = [
+        "👑 <b>BLUE FLAME WOLF × ROYAL</b>",
+        "🔥 <b>NFT И ЦИФРОВЫЕ ПОДАРКИ</b>",
+        "",
+    ]
+    for product in PRODUCTS.values():
+        lines.extend([
+            f'{product["emoji"]} <b>{html.escape(product["title"])}</b> — {product["price"]} ⭐',
+            f'   {html.escape(product["description"])}',
+        ])
     lines.extend([
-        "", "Выберите товар ниже. Оплата — Telegram Stars ⭐",
+        "",
+        "Выберите товар ниже. Оплата доступных позиций — Telegram Stars ⭐",
         "После оплаты бот попросит @username получателя.",
         "Настоящий Telegram Gift отправляется отдельно после проверки доступности подарка и баланса Stars бота.",
+        "🐼 ROYAL PANDA — NFT из Getgems. Цена 15 ⭐ указана в каталоге, но оформление оплаты временно отключено до настройки передачи NFT.",
     ])
     return "\n".join(lines)
 
@@ -199,12 +219,13 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def terms_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "📜 УСЛОВИЯ ПОКУПКИ\n\n"
-        "• Оплата принимается в Telegram Stars.\n"
+        "• Оплата доступных товаров принимается в Telegram Stars.\n"
         "• После оплаты покупатель вводит @username получателя (можно свой).\n"
         "• Получатель должен открыть специальную ссылку от бота именно из аккаунта с указанным @username.\n"
         "• Продавец получает уведомление только после подтверждения получателя и завершения шага с комментарием.\n"
         "• Доступность подарков и баланс Stars проверяются перед отправкой.\n"
-        "• Названия и изображения товаров магазина — авторский каталог; фактический Telegram Gift выбирается из доступного списка Telegram."
+        "• Названия товаров — авторский каталог; фактический Telegram Gift выбирается из доступного списка Telegram.\n"
+        "• ROYAL PANDA — отдельная NFT из коллекции Getgems; цена 15 Stars пока информационная, оплата отключена до настройки передачи NFT."
     )
 
 
@@ -329,6 +350,16 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if q.data == "support":
         await support_command(update, context)
         return
+    if q.data == "panda_info":
+        await q.message.reply_text(
+            "🐼 ROYAL PANDA — BLUE FLAME\n"
+            "Цена в каталоге: 15 ⭐\n"
+            "Коллекция: ROYAL · Token ID 6 · Rare.\n\n"
+            "Это NFT на Getgems, а не обычный Telegram Gift. "
+            "Оплата через бота пока отключена, пока не настроена передача NFT покупателю.\n"
+            f"Поддержка: {SUPPORT_USERNAME}"
+        )
+        return
 
     if q.data.startswith("comment_skip:"):
         order_id = int(q.data.split(":", 1)[1])
@@ -364,6 +395,12 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not product:
         await q.message.reply_text("Товар не найден. Откройте /catalog.")
         return
+    if not product.get("enabled", True):
+        await q.message.reply_text(
+            "🐼 ROYAL PANDA указана в каталоге за 15 ⭐, но оплата временно отключена: "
+            "это NFT Getgems, и сначала нужно настроить её передачу покупателю."
+        )
+        return
 
     invoice_link = await context.bot.create_invoice_link(
         title=product["title"][:32],
@@ -374,7 +411,7 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         prices=[LabeledPrice(label=product["title"][:32], amount=product["price"])],
     )
     await q.message.reply_text(
-        f'{product["emoji"]} <b>{product["title"]}</b>\n{product["description"]}\n\n'
+        f'{product["emoji"]} <b>{html.escape(product["title"])}</b>\n{html.escape(product["description"])}\n\n'
         f'Цена: <b>{product["price"]} ⭐</b>\n\nНажмите для оплаты:',
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([[
@@ -389,7 +426,8 @@ async def precheckout(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pid, buyer_id = q.invoice_payload.split(":", 1)
         product = PRODUCTS.get(pid)
         valid = (
-            product is not None and int(buyer_id) == q.from_user.id
+            product is not None and product.get("enabled", True)
+            and int(buyer_id) == q.from_user.id
             and q.currency == "XTR" and q.total_amount == product["price"]
         )
     except (ValueError, TypeError):
@@ -407,7 +445,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         pid, buyer_id = payment.invoice_payload.split(":", 1)
         product = PRODUCTS.get(pid)
-        if not product or int(buyer_id) != user.id:
+        if not product or not product.get("enabled", True) or int(buyer_id) != user.id:
             raise ValueError("Invalid invoice payload")
         if payment.currency != "XTR" or payment.total_amount != product["price"]:
             raise ValueError("Payment amount/currency mismatch")
