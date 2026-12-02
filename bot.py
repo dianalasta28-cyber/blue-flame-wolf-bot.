@@ -1,3 +1,4 @@
+
 import asyncio
 import html
 import hmac
@@ -22,9 +23,6 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "payments.sqlite3"
 USERNAME_RE = re.compile(r"^@?[A-Za-z0-9_]{5,32}$")
 
-# Цены в Telegram Stars. Скидка 30% применена к 11 позициям.
-# ROYAL PANDA за 15 Stars отображается в каталоге, но оплата отключена,
-# пока не настроена безопасная передача NFT из Getgems.
 PRODUCTS = {
     "royal_princess": {"title": "ROYAL PRINCESS", "description": "Королевский подарок", "price": 1050, "emoji": "👑"},
     "royal_bouquet": {"title": "ROYAL BOUQUET", "description": "Королевский букет", "price": 1390, "emoji": "💐"},
@@ -94,7 +92,7 @@ def catalog_keyboard():
             callback = f"item:{pid}"
             suffix = ""
         else:
-            callback = f"panda_info"
+            callback = "panda_info"
             suffix = " · NFT"
         rows.append([InlineKeyboardButton(
             f'{product["emoji"]} {product["title"]} — {product["price"]} ⭐{suffix}',
@@ -212,7 +210,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "/start — каталог и подтверждение получателя\n/catalog — каталог\n"
         "/terms — условия\n/support — поддержка\n/cancel — отменить ввод\n\n"
-        "Команды продавца: /balance, /gifts, /sendgift НОМЕР ID_ПОДАРКА"
+        "Команды продавца: /balance, /gifts, /testgift, /sendgift НОМЕР ID_ПОДАРКА"
     )
 
 
@@ -568,6 +566,7 @@ async def main():
     application.add_handler(CommandHandler("cancel", cancel))
     application.add_handler(CommandHandler("balance", balance_command))
     application.add_handler(CommandHandler("gifts", gifts_command))
+    application.add_handler(CommandHandler("testgift", gifts_command))
     application.add_handler(CommandHandler("sendgift", sendgift_command))
     application.add_handler(CallbackQueryHandler(buttons))
     application.add_handler(PreCheckoutQueryHandler(precheckout))
